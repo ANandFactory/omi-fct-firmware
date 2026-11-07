@@ -1,6 +1,7 @@
 # Omi CV1 FCT Firmware
 #
-# First time:   make setup       (one-time, ~15 min — installs NCS + SDK)
+# First time:   make doctor      (check everything is ready)
+#               make setup       (fetch NCS + BSP, ~15 min)
 # Daily:        make build       (incremental ~10s, clean ~60s)
 #               make flash       (programs both cores)
 #               make test        (runs autotest, prints PASS/FAIL)
@@ -12,120 +13,327 @@ BOARD       := omi/nrf5340/cpuapp
 BUILD_DIR   := build
 APP_HEX     := $(BUILD_DIR)/merged.hex
 NET_HEX     := $(BUILD_DIR)/merged_CPUNET.hex
+APP_ELF     := $(BUILD_DIR)/app/zephyr/zephyr.elf
 CMAKE_EXTRA := -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 UART_BAUD   := 230400
 NCS_VERSION := v2.9.0
 SDK_VERSION := 0.16.8
+LOG_DIR     := logs
 
-# J-Link serial (leave empty to auto-detect)
 SERIAL      ?=
 NRFJPROG    := nrfjprog -f NRF53 $(if $(SERIAL),--snr $(SERIAL),)
 
-# UART device (auto-detect macOS then Linux)
 UART_DEV    ?= $(shell ls /dev/cu.usbmodem*1 2>/dev/null | head -1)
 ifeq ($(UART_DEV),)
 UART_DEV    := $(shell ls /dev/ttyACM0 2>/dev/null | head -1)
 endif
 
-.PHONY: setup build flash flash-app flash-net test monitor recover reset clean info all help
+TIMESTAMP   := $(shell date +%Y%m%d-%H%M%S)
+GREEN       := \033[32m
+RED         := \033[31m
+YELLOW      := \033[33m
+CYAN        := \033[36m
+BOLD        := \033[1m
+RESET       := \033[0m
+OK          := $(GREEN)✓$(RESET)
+FAIL        := $(RED)✗$(RESET)
+WARN        := $(YELLOW)!$(RESET)
+
+.PHONY: doctor setup build rebuild flash flash-app flash-net test test-rf \
+        test-acoustic test-slt monitor log recover reset read-id erase \
+        size menuconfig clean info all help
+
+# ─── Doctor ───────────────────────────────────────────────────────────
+
+doctor:
+	@echo ""
+	@echo "$(BOLD)  Toolchain$(RESET)"
+	@echo "  ──────────────────────────────────────"
+	@if command -v west >/dev/null 2>&1; then \
+		echo "  $(OK) west: $$(west --version 2>/dev/null)"; \
+	else \
+		echo "  $(FAIL) west: not found — pip3 install west"; \
+	fi
+	@if command -v cmake >/dev/null 2>&1; then \
+		echo "  $(OK) cmake: $$(cmake --version 2>/dev/null | head -1)"; \
+	else \
+		echo "  $(FAIL) cmake: not found — brew install cmake"; \
+	fi
+	@if command -v ninja >/dev/null 2>&1; then \
+		echo "  $(OK) ninja: $$(ninja --version 2>/dev/null)"; \
+	else \
+		echo "  $(FAIL) ninja: not found — brew install ninja"; \
+	fi
+	@if command -v dtc >/dev/null 2>&1; then \
+		echo "  $(OK) dtc: $$(dtc --version 2>/dev/null | head -1)"; \
+	else \
+		echo "  $(FAIL) dtc: not found — brew install dtc"; \
+	fi
+	@if command -v python3 >/dev/null 2>&1; then \
+		echo "  $(OK) python3: $$(python3 --version 2>/dev/null)"; \
+	else \
+		echo "  $(FAIL) python3: not found"; \
+	fi
+	@echo ""
+	@echo "$(BOLD)  Zephyr SDK$(RESET)"
+	@echo "  ──────────────────────────────────────"
+	@if [ -d "$(HOME)/zephyr-sdk-$(SDK_VERSION)" ]; then \
+		echo "  $(OK) SDK $(SDK_VERSION): $(HOME)/zephyr-sdk-$(SDK_VERSION)"; \
+		if [ -x "$(HOME)/zephyr-sdk-$(SDK_VERSION)/arm-zephyr-eabi/bin/arm-zephyr-eabi-gcc" ]; then \
+			echo "  $(OK) arm-zephyr-eabi-gcc: $$($(HOME)/zephyr-sdk-$(SDK_VERSION)/arm-zephyr-eabi/bin/arm-zephyr-eabi-gcc --version 2>/dev/null | head -1)"; \
+		else \
+			echo "  $(FAIL) arm-zephyr-eabi-gcc: not found in SDK — re-run setup.sh"; \
+		fi; \
+	else \
+		echo "  $(FAIL) SDK $(SDK_VERSION): not found at ~/zephyr-sdk-$(SDK_VERSION)/"; \
+		echo "       Download: https://github.com/zephyrproject-rtos/sdk-ng/releases/tag/v$(SDK_VERSION)"; \
+	fi
+	@echo ""
+	@echo "$(BOLD)  NCS Workspace$(RESET)"
+	@echo "  ──────────────────────────────────────"
+	@if [ -f "../.west/config" ]; then \
+		echo "  $(OK) west workspace: $$(cd .. && pwd)"; \
+	else \
+		echo "  $(FAIL) west workspace: not found — run west init + west update first"; \
+	fi
+	@if [ -d "../zephyr" ]; then \
+		echo "  $(OK) zephyr: present"; \
+	else \
+		echo "  $(FAIL) zephyr: not fetched — run make setup"; \
+	fi
+	@if [ -d "../nrf" ]; then \
+		echo "  $(OK) nrf (NCS): present"; \
+	else \
+		echo "  $(FAIL) nrf (NCS): not fetched — run make setup"; \
+	fi
+	@if [ -d "../modules/omi-cv1-bsp/boards/omi" ]; then \
+		echo "  $(OK) omi-cv1-bsp: present"; \
+	else \
+		echo "  $(FAIL) omi-cv1-bsp: not fetched — run make setup"; \
+	fi
+	@echo ""
+	@echo "$(BOLD)  Flash Tools$(RESET)"
+	@echo "  ──────────────────────────────────────"
+	@if command -v nrfjprog >/dev/null 2>&1; then \
+		echo "  $(OK) nrfjprog: $$(nrfjprog --version 2>/dev/null | head -1)"; \
+	else \
+		echo "  $(FAIL) nrfjprog: not found — install nRF Command Line Tools"; \
+	fi
+	@if command -v picocom >/dev/null 2>&1; then \
+		echo "  $(OK) picocom: installed"; \
+	else \
+		echo "  $(WARN) picocom: not found — brew install picocom (needed for monitor/test)"; \
+	fi
+	@echo ""
+	@echo "$(BOLD)  Hardware$(RESET)"
+	@echo "  ──────────────────────────────────────"
+	@if command -v nrfjprog >/dev/null 2>&1; then \
+		PROBES=$$(nrfjprog --ids 2>/dev/null | grep -c .); \
+		if [ "$$PROBES" -gt 0 ]; then \
+			echo "  $(OK) J-Link: $$PROBES probe(s) connected"; \
+			nrfjprog --ids 2>/dev/null | while read id; do echo "       serial: $$id"; done; \
+		else \
+			echo "  $(WARN) J-Link: no probes detected"; \
+		fi; \
+		VTREF=$$(nrfjprog --readregs 2>/dev/null | grep VTref | awk '{print $$NF}' 2>/dev/null); \
+		if [ -n "$$VTREF" ] && [ "$$VTREF" != "0.000V" ]; then \
+			echo "  $(OK) Target power: $$VTREF"; \
+		elif [ -n "$$VTREF" ]; then \
+			echo "  $(FAIL) Target power: $$VTREF — board not powered (check battery/USB)"; \
+		fi; \
+	else \
+		echo "  $(WARN) J-Link: nrfjprog not installed, skipping"; \
+	fi
+	@if [ -n "$(UART_DEV)" ]; then \
+		echo "  $(OK) UART: $(UART_DEV)"; \
+	else \
+		echo "  $(WARN) UART: no device found (connect J-Link or set UART_DEV=)"; \
+	fi
+	@echo ""
+	@echo "$(BOLD)  Build$(RESET)"
+	@echo "  ──────────────────────────────────────"
+	@if [ -f "$(APP_HEX)" ]; then \
+		echo "  $(OK) APP hex: $(APP_HEX) ($$(du -h $(APP_HEX) | cut -f1))"; \
+	else \
+		echo "  $(WARN) APP hex: not built — run make build"; \
+	fi
+	@if [ -f "$(NET_HEX)" ]; then \
+		echo "  $(OK) NET hex: $(NET_HEX) ($$(du -h $(NET_HEX) | cut -f1))"; \
+	else \
+		echo "  $(WARN) NET hex: not built — run make build"; \
+	fi
+	@echo ""
 
 # ─── Setup (one-time) ────────────────────────────────────────────────
 
 setup:
 	@echo "=== Checking prerequisites ==="
 	@command -v west  >/dev/null 2>&1 || { echo "Installing west..."; pip3 install west; }
-	@command -v cmake >/dev/null 2>&1 || { echo "ERROR: cmake not found — install via brew/apt"; exit 1; }
-	@command -v ninja >/dev/null 2>&1 || { echo "ERROR: ninja not found — install via brew/apt"; exit 1; }
-	@command -v dtc   >/dev/null 2>&1 || { echo "ERROR: dtc not found — install via brew/apt"; exit 1; }
-	@echo ""
-	@echo "=== Checking Zephyr SDK ==="
+	@command -v cmake >/dev/null 2>&1 || { echo "$(FAIL) cmake not found — brew install cmake"; exit 1; }
+	@command -v ninja >/dev/null 2>&1 || { echo "$(FAIL) ninja not found — brew install ninja"; exit 1; }
+	@command -v dtc   >/dev/null 2>&1 || { echo "$(FAIL) dtc not found — brew install dtc"; exit 1; }
 	@if [ ! -d "$(HOME)/zephyr-sdk-$(SDK_VERSION)" ]; then \
-		echo "Zephyr SDK not found. Download from:"; \
-		echo "  https://github.com/zephyrproject-rtos/sdk-ng/releases/tag/v$(SDK_VERSION)"; \
-		echo "  Extract to ~/zephyr-sdk-$(SDK_VERSION)/ and run setup.sh"; \
+		echo "$(FAIL) Zephyr SDK not found at ~/zephyr-sdk-$(SDK_VERSION)/"; \
+		echo "   Download: https://github.com/zephyrproject-rtos/sdk-ng/releases/tag/v$(SDK_VERSION)"; \
+		echo "   Extract to ~/zephyr-sdk-$(SDK_VERSION)/ and run: ./setup.sh"; \
 		exit 1; \
 	fi
-	@echo "  Zephyr SDK $(SDK_VERSION) OK"
-	@echo ""
-	@echo "=== Fetching NCS $(NCS_VERSION) + BSP (this takes ~15 min first time) ==="
 	@if [ ! -f "../.west/config" ]; then \
-		echo "ERROR: run from inside 'app/' after west init:"; \
-		echo "  mkdir omi-fct && cd omi-fct"; \
-		echo "  west init -m <repo-url>"; \
-		echo "  west update"; \
-		echo "  cd app && make setup"; \
+		echo "$(FAIL) Not inside a west workspace. Run:"; \
+		echo "   mkdir omi-fct && cd omi-fct"; \
+		echo "   west init -m <this-repo-url>"; \
+		echo "   west update"; \
+		echo "   cd app && make setup"; \
 		exit 1; \
 	fi
+	@echo "=== Fetching NCS $(NCS_VERSION) + BSP ==="
 	west update
 	@echo ""
-	@echo "=== Setup complete ==="
-	@echo "Run: make build"
+	@echo "$(GREEN)=== Setup complete ===$(RESET)"
+	@echo "Next: make build"
 
 # ─── Build ────────────────────────────────────────────────────────────
 
 build:
 	west build -b $(BOARD) . -d $(BUILD_DIR) --sysbuild $(CMAKE_EXTRA)
 	@echo ""
-	@echo "=== Build complete ==="
-	@arm-zephyr-eabi-size $(BUILD_DIR)/app/zephyr/zephyr.elf 2>/dev/null || true
-	@echo "APP: $$(du -h $(APP_HEX) | cut -f1)  NET: $$(du -h $(NET_HEX) | cut -f1)"
+	@echo "$(GREEN)=== Build complete ===$(RESET)"
+	@$(MAKE) --no-print-directory size 2>/dev/null || true
+
+rebuild: clean build
+
+menuconfig:
+	west build -b $(BOARD) . -d $(BUILD_DIR) -t menuconfig
+
+# ─── Size / Memory ───────────────────────────────────────────────────
+
+size:
+	@if [ -f "$(APP_ELF)" ]; then \
+		arm-zephyr-eabi-size $(APP_ELF) 2>/dev/null || \
+		$(HOME)/zephyr-sdk-$(SDK_VERSION)/arm-zephyr-eabi/bin/arm-zephyr-eabi-size $(APP_ELF) 2>/dev/null || \
+		echo "(arm-zephyr-eabi-size not on PATH)"; \
+		echo ""; \
+		echo "APP hex: $$(du -h $(APP_HEX) 2>/dev/null | cut -f1 || echo 'not built')"; \
+		echo "NET hex: $$(du -h $(NET_HEX) 2>/dev/null | cut -f1 || echo 'not built')"; \
+	else \
+		echo "No build found — run make build"; \
+	fi
 
 # ─── Flash ────────────────────────────────────────────────────────────
 
 flash: flash-app flash-net reset
-	@echo "=== Flash complete ==="
+	@echo "$(GREEN)=== Flash complete ===$(RESET)"
 
 flash-app:
-	@test -f "$(APP_HEX)" || { echo "ERROR: run 'make build' first"; exit 1; }
+	@test -f "$(APP_HEX)" || { echo "$(FAIL) No APP hex — run make build first"; exit 1; }
 	$(NRFJPROG) --coprocessor CP_APPLICATION --recover
 	$(NRFJPROG) --coprocessor CP_APPLICATION --program $(APP_HEX) --chiperase --verify
-	@echo "APP core: OK"
+	@echo "$(OK) APP core programmed"
 
 flash-net:
-	@test -f "$(NET_HEX)" || { echo "ERROR: run 'make build' first"; exit 1; }
+	@test -f "$(NET_HEX)" || { echo "$(FAIL) No NET hex — run make build first"; exit 1; }
 	$(NRFJPROG) --coprocessor CP_NETWORK --recover
 	$(NRFJPROG) --coprocessor CP_NETWORK --program $(NET_HEX) --chiperase --verify
-	@echo "NET core: OK"
+	@echo "$(OK) NET core programmed"
 
 # ─── Test ─────────────────────────────────────────────────────────────
 
 test:
-	@test -n "$(UART_DEV)" || { echo "ERROR: no UART device — set UART_DEV=/dev/..."; exit 1; }
-	@echo "=== Running autotest on $(UART_DEV) ==="
-	@echo "autotest" | picocom -b $(UART_BAUD) --noreset -qx 30000 $(UART_DEV) 2>/dev/null | \
-		tee /tmp/fct-result.log | grep -E "^TEST |^FCT_"
+	@test -n "$(UART_DEV)" || { echo "$(FAIL) No UART device — set UART_DEV=/dev/..."; exit 1; }
+	@mkdir -p $(LOG_DIR)
+	@echo "=== autotest on $(UART_DEV) ==="
+	@printf "autotest\r\n" > /tmp/.fct-cmd
+	@timeout 60 picocom -b $(UART_BAUD) --noreset --send-cmd "cat /tmp/.fct-cmd" \
+		--exit-after 30000 -q $(UART_DEV) 2>/dev/null | \
+		tee $(LOG_DIR)/autotest-$(TIMESTAMP).log | grep -E "^TEST |^FCT_"
 	@echo ""
-	@grep -q "FCT_END PASS" /tmp/fct-result.log && echo "RESULT: PASS" || echo "RESULT: FAIL (see /tmp/fct-result.log)"
+	@if grep -q "FCT_END PASS" $(LOG_DIR)/autotest-$(TIMESTAMP).log 2>/dev/null; then \
+		echo "$(GREEN)$(BOLD)RESULT: PASS$(RESET)"; \
+	else \
+		echo "$(RED)$(BOLD)RESULT: FAIL$(RESET)  (log: $(LOG_DIR)/autotest-$(TIMESTAMP).log)"; \
+	fi
+
+test-rf:
+	@test -n "$(UART_DEV)" || { echo "$(FAIL) No UART device"; exit 1; }
+	@mkdir -p $(LOG_DIR)
+	@echo "=== rf_test on $(UART_DEV) ==="
+	@echo "rf_test" | picocom -b $(UART_BAUD) --noreset --exit-after 120000 -q $(UART_DEV) 2>/dev/null | \
+		tee $(LOG_DIR)/rf-$(TIMESTAMP).log | grep -E "^TEST |^RF_"
+	@echo ""
+
+test-acoustic:
+	@test -n "$(UART_DEV)" || { echo "$(FAIL) No UART device"; exit 1; }
+	@mkdir -p $(LOG_DIR)
+	@echo "=== acoustic_test on $(UART_DEV) ==="
+	@echo "acoustic_test" | picocom -b $(UART_BAUD) --noreset --exit-after 60000 -q $(UART_DEV) 2>/dev/null | \
+		tee $(LOG_DIR)/acoustic-$(TIMESTAMP).log | grep -E "^TEST |^ACOUSTIC_"
+	@echo ""
+
+test-slt:
+	@test -n "$(UART_DEV)" || { echo "$(FAIL) No UART device"; exit 1; }
+	@mkdir -p $(LOG_DIR)
+	@echo "=== slt on $(UART_DEV) ==="
+	@echo "slt mic_to_sd 5" | picocom -b $(UART_BAUD) --noreset --exit-after 30000 -q $(UART_DEV) 2>/dev/null | \
+		tee $(LOG_DIR)/slt-$(TIMESTAMP).log | grep -E "^TEST |^SLT_"
+	@echo ""
+
+# ─── Monitor ──────────────────────────────────────────────────────────
+
+monitor:
+	@test -n "$(UART_DEV)" || { echo "$(FAIL) No UART device — set UART_DEV=/dev/..."; exit 1; }
+	@echo "$(CYAN)$(UART_DEV) @ $(UART_BAUD) baud — Ctrl-A then Ctrl-X to exit$(RESET)"
+	picocom -b $(UART_BAUD) $(UART_DEV)
+
+log:
+	@test -n "$(UART_DEV)" || { echo "$(FAIL) No UART device"; exit 1; }
+	@mkdir -p $(LOG_DIR)
+	@echo "Logging $(UART_DEV) → $(LOG_DIR)/uart-$(TIMESTAMP).log (Ctrl-A then Ctrl-X to stop)"
+	picocom -b $(UART_BAUD) --logfile $(LOG_DIR)/uart-$(TIMESTAMP).log $(UART_DEV)
 
 # ─── Device control ──────────────────────────────────────────────────
 
 recover:
 	$(NRFJPROG) --coprocessor CP_APPLICATION --recover
 	$(NRFJPROG) --coprocessor CP_NETWORK --recover
-	@echo "Both cores recovered (APPROTECT cleared)"
+	@echo "$(OK) Both cores recovered (APPROTECT cleared)"
 
 reset:
 	@-pkill -9 -f jlinkarm_nrf 2>/dev/null; true
 	@-pkill -9 -f JLinkGUIServer 2>/dev/null; true
 	@sleep 1
 	$(NRFJPROG) --reset
-	@echo "Device reset"
+	@echo "$(OK) Device reset"
 
-monitor:
-	@test -n "$(UART_DEV)" || { echo "ERROR: no UART device — set UART_DEV=/dev/..."; exit 1; }
-	@echo "$(UART_DEV) @ $(UART_BAUD) baud — Ctrl-A then Ctrl-X to exit"
-	picocom -b $(UART_BAUD) $(UART_DEV)
+erase:
+	$(NRFJPROG) --coprocessor CP_APPLICATION --recover --eraseall
+	$(NRFJPROG) --coprocessor CP_NETWORK --recover --eraseall
+	@echo "$(OK) Both cores erased"
+
+read-id:
+	@echo "=== Device ID (FICR.INFO.DEVICEID) ==="
+	@$(NRFJPROG) --memrd 0x00FF0204 --n 8 2>/dev/null | grep -v '^\[error\]' | \
+		sed -n 's/.*: \([0-9A-Fa-f]*\).*/\1/p' | tr -d '\n'; echo ""
+	@echo ""
+	@echo "=== FICR.INFO ==="
+	@echo -n "PART:    "; $(NRFJPROG) --memrd 0x00FF020C --n 4 2>/dev/null | grep -v '^\[error\]' | sed -n 's/.*: \([0-9A-Fa-f]*\).*/\1/p'
+	@echo -n "VARIANT: "; $(NRFJPROG) --memrd 0x00FF0210 --n 4 2>/dev/null | grep -v '^\[error\]' | sed -n 's/.*: \([0-9A-Fa-f]*\).*/\1/p'
+	@echo -n "RAM:     "; $(NRFJPROG) --memrd 0x00FF0218 --n 4 2>/dev/null | grep -v '^\[error\]' | sed -n 's/.*: \([0-9A-Fa-f]*\).*/\1/p'
+	@echo -n "FLASH:   "; $(NRFJPROG) --memrd 0x00FF021C --n 4 2>/dev/null | grep -v '^\[error\]' | sed -n 's/.*: \([0-9A-Fa-f]*\).*/\1/p'
 
 # ─── Info ─────────────────────────────────────────────────────────────
 
 info:
-	@echo "Board:  $(BOARD)"
-	@echo "Build:  $(BUILD_DIR)"
-	@echo "J-Link: $(if $(SERIAL),$(SERIAL),auto)"
-	@echo "UART:   $(or $(UART_DEV),(not found))"
 	@echo ""
-	@$(NRFJPROG) --ids 2>/dev/null && echo "" || echo "(no J-Link connected)"
-	@$(NRFJPROG) --com 2>/dev/null || true
+	@echo "$(BOLD)Board$(RESET):     $(BOARD)"
+	@echo "$(BOLD)Build$(RESET):     $(BUILD_DIR)  $(if $(wildcard $(APP_HEX)),$(GREEN)built$(RESET),$(YELLOW)not built$(RESET))"
+	@echo "$(BOLD)J-Link$(RESET):    $(if $(SERIAL),$(SERIAL),auto-detect)"
+	@echo "$(BOLD)UART$(RESET):      $(or $(UART_DEV),$(YELLOW)not found$(RESET))"
+	@echo "$(BOLD)Logs$(RESET):      $(LOG_DIR)/"
+	@echo ""
+	@if command -v nrfjprog >/dev/null 2>&1; then \
+		$(NRFJPROG) --ids 2>/dev/null | while read id; do echo "J-Link: $$id"; done; \
+		$(NRFJPROG) --com 2>/dev/null || true; \
+	fi
 
 # ─── Utilities ────────────────────────────────────────────────────────
 
@@ -135,18 +343,45 @@ clean:
 all: build flash test
 
 help:
-	@echo "Omi CV1 FCT Firmware"
 	@echo ""
-	@echo "  make setup          Check tools + fetch NCS (one-time)"
-	@echo "  make build          Build firmware"
-	@echo "  make flash          Flash to device (both cores)"
-	@echo "  make test           Run autotest, print PASS/FAIL"
-	@echo "  make monitor        Interactive UART shell"
-	@echo "  make all            build + flash + test"
+	@echo "$(BOLD)Omi CV1 FCT Firmware$(RESET)"
 	@echo ""
-	@echo "  make flash SERIAL=69730329   Flash specific J-Link"
-	@echo "  make monitor UART_DEV=/dev/ttyACM0"
-	@echo "  make recover        Clear APPROTECT on both cores"
-	@echo "  make reset          Software reset device"
-	@echo "  make info           Show board, J-Link, UART status"
-	@echo "  make clean          Remove build directory"
+	@echo "$(CYAN)Setup$(RESET)"
+	@echo "  make doctor             Check all tools, SDK, hardware"
+	@echo "  make setup              Fetch NCS + BSP (one-time, ~15 min)"
+	@echo ""
+	@echo "$(CYAN)Build$(RESET)"
+	@echo "  make build              Build firmware (incremental)"
+	@echo "  make rebuild            Clean + build"
+	@echo "  make size               Show memory usage"
+	@echo "  make menuconfig         Interactive Kconfig editor"
+	@echo "  make clean              Remove build directory"
+	@echo ""
+	@echo "$(CYAN)Flash$(RESET)"
+	@echo "  make flash              Flash both cores (APP + NET)"
+	@echo "  make flash-app          Flash APP core only"
+	@echo "  make flash-net          Flash NET core only"
+	@echo "  make flash SERIAL=xxx   Flash specific J-Link probe"
+	@echo ""
+	@echo "$(CYAN)Test$(RESET)"
+	@echo "  make test               Run full autotest → PASS/FAIL"
+	@echo "  make test-rf            Run RF (BLE throughput/PER)"
+	@echo "  make test-acoustic      Run acoustic (mic SNR/tone)"
+	@echo "  make test-slt           Run SLT (audio path e2e)"
+	@echo "  make all                Build + flash + test"
+	@echo ""
+	@echo "$(CYAN)Monitor$(RESET)"
+	@echo "  make monitor            Interactive UART shell"
+	@echo "  make log                UART shell with file logging"
+	@echo ""
+	@echo "$(CYAN)Device$(RESET)"
+	@echo "  make recover            Clear APPROTECT (both cores)"
+	@echo "  make reset              Software reset"
+	@echo "  make erase              Full chip erase (both cores)"
+	@echo "  make read-id            Read device ID + FICR info"
+	@echo "  make info               Show board, build, J-Link, UART"
+	@echo ""
+	@echo "$(CYAN)Variables$(RESET)"
+	@echo "  SERIAL=69730329         Target specific J-Link probe"
+	@echo "  UART_DEV=/dev/ttyACM0   Override UART device"
+	@echo ""
