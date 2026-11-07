@@ -46,9 +46,8 @@ OK          := $(GREEN)✓$(RESET)
 FAIL        := $(RED)✗$(RESET)
 WARN        := $(YELLOW)!$(RESET)
 
-.PHONY: doctor setup build rebuild flash flash-app flash-net test test-rf \
-        test-acoustic test-slt monitor log recover reset read-id erase \
-        size menuconfig clean info all help
+.PHONY: doctor setup build rebuild flash flash-app flash-net test \
+        monitor recover reset erase size clean all help
 
 # ─── Doctor ───────────────────────────────────────────────────────────
 
@@ -226,9 +225,6 @@ build:
 
 rebuild: clean build
 
-menuconfig:
-	west build -b $(BOARD) . -d $(BUILD_DIR) -t menuconfig
-
 # ─── Size / Memory ───────────────────────────────────────────────────
 
 size:
@@ -278,30 +274,6 @@ test:
 		echo "$(RED)$(BOLD)RESULT: FAIL$(RESET)  (log: $(LOG_DIR)/autotest-$(TIMESTAMP).log)"; \
 	fi
 
-test-rf:
-	@test -n "$(UART_DEV)" || { echo "$(FAIL) No UART device"; exit 1; }
-	@mkdir -p $(LOG_DIR)
-	@echo "=== rf_test on $(UART_DEV) ==="
-	@echo "rf_test" | $(UART_TERM) -b $(UART_BAUD) --noreset --exit-after 120000 -q $(UART_DEV) 2>/dev/null | \
-		tee $(LOG_DIR)/rf-$(TIMESTAMP).log | grep -E "^TEST |^RF_"
-	@echo ""
-
-test-acoustic:
-	@test -n "$(UART_DEV)" || { echo "$(FAIL) No UART device"; exit 1; }
-	@mkdir -p $(LOG_DIR)
-	@echo "=== acoustic_test on $(UART_DEV) ==="
-	@echo "acoustic_test" | $(UART_TERM) -b $(UART_BAUD) --noreset --exit-after 60000 -q $(UART_DEV) 2>/dev/null | \
-		tee $(LOG_DIR)/acoustic-$(TIMESTAMP).log | grep -E "^TEST |^ACOUSTIC_"
-	@echo ""
-
-test-slt:
-	@test -n "$(UART_DEV)" || { echo "$(FAIL) No UART device"; exit 1; }
-	@mkdir -p $(LOG_DIR)
-	@echo "=== slt on $(UART_DEV) ==="
-	@echo "slt mic_to_sd 5" | $(UART_TERM) -b $(UART_BAUD) --noreset --exit-after 30000 -q $(UART_DEV) 2>/dev/null | \
-		tee $(LOG_DIR)/slt-$(TIMESTAMP).log | grep -E "^TEST |^SLT_"
-	@echo ""
-
 # ─── Monitor ──────────────────────────────────────────────────────────
 
 monitor:
@@ -309,12 +281,6 @@ monitor:
 	@command -v $(UART_TERM) >/dev/null 2>&1 || { echo "$(FAIL) $(UART_TERM) not found"; exit 1; }
 	@echo "$(CYAN)$(UART_DEV) @ $(UART_BAUD) baud$(RESET)"
 	$(UART_TERM) -b $(UART_BAUD) $(UART_DEV)
-
-log:
-	@test -n "$(UART_DEV)" || { echo "$(FAIL) No UART device"; exit 1; }
-	@mkdir -p $(LOG_DIR)
-	@echo "Logging $(UART_DEV) → $(LOG_DIR)/uart-$(TIMESTAMP).log"
-	$(UART_TERM) -b $(UART_BAUD) --logfile $(LOG_DIR)/uart-$(TIMESTAMP).log $(UART_DEV)
 
 # ─── Device control ──────────────────────────────────────────────────
 
@@ -331,32 +297,6 @@ erase:
 	$(NRFJPROG) --coprocessor CP_APPLICATION --recover --eraseall
 	$(NRFJPROG) --coprocessor CP_NETWORK --recover --eraseall
 	@echo "$(OK) Both cores erased"
-
-read-id:
-	@echo "=== Device ID (FICR.INFO.DEVICEID) ==="
-	@$(NRFJPROG) --memrd 0x00FF0204 --n 8 2>/dev/null | grep -v '^\[error\]' | \
-		sed -n 's/.*: \([0-9A-Fa-f]*\).*/\1/p' | tr -d '\n'; echo ""
-	@echo ""
-	@echo "=== FICR.INFO ==="
-	@echo -n "PART:    "; $(NRFJPROG) --memrd 0x00FF020C --n 4 2>/dev/null | grep -v '^\[error\]' | sed -n 's/.*: \([0-9A-Fa-f]*\).*/\1/p'
-	@echo -n "VARIANT: "; $(NRFJPROG) --memrd 0x00FF0210 --n 4 2>/dev/null | grep -v '^\[error\]' | sed -n 's/.*: \([0-9A-Fa-f]*\).*/\1/p'
-	@echo -n "RAM:     "; $(NRFJPROG) --memrd 0x00FF0218 --n 4 2>/dev/null | grep -v '^\[error\]' | sed -n 's/.*: \([0-9A-Fa-f]*\).*/\1/p'
-	@echo -n "FLASH:   "; $(NRFJPROG) --memrd 0x00FF021C --n 4 2>/dev/null | grep -v '^\[error\]' | sed -n 's/.*: \([0-9A-Fa-f]*\).*/\1/p'
-
-# ─── Info ─────────────────────────────────────────────────────────────
-
-info:
-	@echo ""
-	@echo "$(BOLD)Board$(RESET):     $(BOARD)"
-	@echo "$(BOLD)Build$(RESET):     $(BUILD_DIR)  $(if $(wildcard $(APP_HEX)),$(GREEN)built$(RESET),$(YELLOW)not built$(RESET))"
-	@echo "$(BOLD)J-Link$(RESET):    $(if $(SERIAL),$(SERIAL),auto-detect)"
-	@echo "$(BOLD)UART$(RESET):      $(or $(UART_DEV),$(YELLOW)not found$(RESET))"
-	@echo "$(BOLD)Logs$(RESET):      $(LOG_DIR)/"
-	@echo ""
-	@if command -v nrfjprog >/dev/null 2>&1; then \
-		$(NRFJPROG) --ids 2>/dev/null | while read id; do echo "J-Link: $$id"; done; \
-		$(NRFJPROG) --com 2>/dev/null || true; \
-	fi
 
 # ─── Utilities ────────────────────────────────────────────────────────
 
@@ -377,7 +317,6 @@ help:
 	@echo "  make build              Build firmware (incremental)"
 	@echo "  make rebuild            Clean + build"
 	@echo "  make size               Show memory usage"
-	@echo "  make menuconfig         Interactive Kconfig editor"
 	@echo "  make clean              Remove build directory"
 	@echo ""
 	@echo "$(CYAN)Flash$(RESET)"
@@ -387,22 +326,16 @@ help:
 	@echo "  make flash SERIAL=xxx   Flash specific J-Link probe"
 	@echo ""
 	@echo "$(CYAN)Test$(RESET)"
-	@echo "  make test               Run full autotest → PASS/FAIL"
-	@echo "  make test-rf            Run RF (BLE throughput/PER)"
-	@echo "  make test-acoustic      Run acoustic (mic SNR/tone)"
-	@echo "  make test-slt           Run SLT (audio path e2e)"
+	@echo "  make test               Run autotest → PASS/FAIL"
 	@echo "  make all                Build + flash + test"
 	@echo ""
 	@echo "$(CYAN)Monitor$(RESET)"
 	@echo "  make monitor            Interactive UART shell"
-	@echo "  make log                UART shell with file logging"
 	@echo ""
 	@echo "$(CYAN)Device$(RESET)"
 	@echo "  make recover            Clear APPROTECT (both cores)"
 	@echo "  make reset              Software reset"
 	@echo "  make erase              Full chip erase (both cores)"
-	@echo "  make read-id            Read device ID + FICR info"
-	@echo "  make info               Show board, build, J-Link, UART"
 	@echo ""
 	@echo "$(CYAN)Variables$(RESET)"
 	@echo "  SERIAL=69730329         Target specific J-Link probe"
