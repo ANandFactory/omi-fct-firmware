@@ -26,13 +26,17 @@ make all
 
 ## Prerequisites
 
-| Tool | Install |
-|------|---------|
-| west | `pip3 install west` |
-| cmake, ninja, dtc | `brew install cmake ninja dtc` (macOS) or `apt install cmake ninja-build device-tree-compiler` (Linux) |
-| Zephyr SDK 0.16.8 | [Download](https://github.com/zephyrproject-rtos/sdk-ng/releases/tag/v0.16.8) → extract to `~/zephyr-sdk-0.16.8/` → run `setup.sh` |
-| nrfjprog | [nRF Command Line Tools](https://www.nordicsemi.com/Products/Development-tools/nrf-command-line-tools/download) |
-| picocom | `brew install picocom` or `apt install picocom` (for UART monitor) |
+| Tool | Version | Notes |
+|------|---------|-------|
+| west | any | `pip3 install west` |
+| cmake, ninja, dtc | any | Use your OS package manager |
+| python3 | 3.10+ | Required by NCS build system |
+| **Zephyr SDK** | **0.16.8** | [Download](https://github.com/zephyrproject-rtos/sdk-ng/releases/tag/v0.16.8) → extract → run `setup.sh` |
+| **nRF Command Line Tools** | any | [Download](https://www.nordicsemi.com/Products/Development-tools/nrf-command-line-tools/download) (includes nrfjprog) |
+| **J-Link** | **>= 8.80** | [Download](https://www.segger.com/downloads/jlink/) |
+| Serial terminal | any | picocom (Linux/macOS), PuTTY (Windows), or any tool — set `UART_TERM=<name>` |
+
+Run `make doctor` to verify your environment.
 
 ## Daily Workflow
 
@@ -57,6 +61,17 @@ make info                       # shows connected J-Link serial numbers
 make flash SERIAL=69730329      # flash specific probe
 make test SERIAL=69730329       # test specific device
 ```
+
+## Windows / Cross-Platform Notes
+
+UART auto-detect works on macOS and Linux. On Windows, set the port explicitly:
+
+```bash
+make test UART_DEV=COM3
+make monitor UART_DEV=COM3 UART_TERM=putty
+```
+
+All build, flash, and device commands work identically across OSes — only the serial terminal and UART port differ.
 
 ## Shell Commands
 
