@@ -1,109 +1,148 @@
 # Omi CV1 FCT Firmware
 
 Functional Component Test firmware for the Omi CV1 nRF5340 wearable.
-Tests all hardware components: BLE, WiFi, IMU, flash, SD card, mic, LEDs, motor.
 
-## Board
-
-Omi CV1 — nRF5340 dual-core (APP + NET), built with the
-[omi-cv1-bsp](ssh://vps/home/claude/git/omi-cv1-bsp.git) board definition.
-
-## Prerequisites
-
-- [nRF Connect SDK v2.9.0](https://docs.nordicsemi.com/bundle/ncs-2.9.0/page/nrf/installation.html)
-- [Zephyr SDK 0.16.8](https://docs.zephyrproject.org/latest/develop/toolchains/zephyr_sdk.html)
-- `west` (installed with NCS)
-
-## Setup
+## Quick Start
 
 ```bash
+# 1. One-time setup (~15 min — downloads NCS + BSP)
 mkdir omi-fct && cd omi-fct
 west init -m ssh://vps/home/claude/git/omi-fct-firmware.git
 west update
-```
-
-## Build
-
-```bash
 cd app
+
+# 2. Build
 make build
-```
 
-Or directly:
-
-```bash
-cd app
-west build -b omi/nrf5340/cpuapp . --sysbuild -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-```
-
-## Flash
-
-```bash
+# 3. Flash (connect J-Link to Omi board)
 make flash
+
+# 4. Run tests
+make test
+
+# Or do it all at once:
+make all
 ```
 
-Or with nrfjprog:
+## Prerequisites
+
+| Tool | Install |
+|------|---------|
+| west | `pip3 install west` |
+| cmake, ninja, dtc | `brew install cmake ninja dtc` (macOS) or `apt install cmake ninja-build device-tree-compiler` (Linux) |
+| Zephyr SDK 0.16.8 | [Download](https://github.com/zephyrproject-rtos/sdk-ng/releases/tag/v0.16.8) → extract to `~/zephyr-sdk-0.16.8/` → run `setup.sh` |
+| nrfjprog | [nRF Command Line Tools](https://www.nordicsemi.com/Products/Development-tools/nrf-command-line-tools/download) |
+| picocom | `brew install picocom` or `apt install picocom` (for UART monitor) |
+
+## Daily Workflow
+
+```
+  edit src/     →     make build     →     make flash     →     make test
+     ↑                                                              │
+     └──────────────── fix & iterate ───────────────────────────────┘
+```
 
 ```bash
-nrfjprog --program build/merged.hex --chiperase --verify -f NRF53 --coprocessor CP_APPLICATION
-nrfjprog --program build/ipc_radio/zephyr/merged_CPUNET.hex --chiperase --verify -f NRF53 --coprocessor CP_NETWORK
-nrfjprog --reset -f NRF53
+make build              # incremental ~10s, clean ~60s
+make flash              # programs both APP + NET cores
+make test               # sends 'autotest' command, prints PASS/FAIL summary
+make monitor            # interactive UART shell (manual commands)
+make all                # build + flash + test in one shot
+```
+
+## Multiple J-Links
+
+```bash
+make info                       # shows connected J-Link serial numbers
+make flash SERIAL=69730329      # flash specific probe
+make test SERIAL=69730329       # test specific device
 ```
 
 ## Shell Commands
 
-Connect via UART at 230400 baud. Available commands:
+Connect via `make monitor` (230400 baud). Type `help` for all commands.
 
-| Command | Description |
-|---------|-------------|
-| `autotest` | Run full component test suite |
-| `fct battery` | Battery voltage and charge state |
-| `fct ble` | BLE identity and scan |
+| Command | What it tests |
+|---------|---------------|
+| `autotest` | Full test suite (runs all below) |
+| `fct battery` | Battery voltage + charge state |
+| `fct ble` | BLE identity + scan |
 | `fct flash` | SPI NOR flash read/write |
-| `fct imu` | Accelerometer/gyroscope |
-| `fct led` | RGB LED control |
-| `fct mic` | PDM microphone capture |
+| `fct imu` | Accelerometer / gyroscope |
+| `fct led` | RGB LED |
+| `fct mic` | PDM microphone |
 | `fct motor` | Vibration motor |
-| `fct power` | Power management |
 | `fct sd` | SD card read/write |
-| `fct sys` | System info (device ID, FICR) |
-| `rf_test` | BLE RF throughput/PER/stability |
-| `acoustic_test` | Mic SNR and tone analysis |
-| `slt` | Audio path end-to-end (mic→SD, mic→BLE, SD→BLE) |
+| `fct sys` | Device ID, FICR info |
+| `rf_test` | BLE throughput, PER, stability |
+| `acoustic_test` | Mic SNR, tone analysis |
+| `slt` | Audio path end-to-end |
 
-## Test Protocol
-
-The FCT station host sends shell commands and parses structured output:
+## Test Output Format
 
 ```
 FCT_START
 TEST battery_v PASS 4150
 TEST imu_accel PASS x=-0.02 y=0.01 z=9.81
+TEST ble_identity PASS addr=DE:AD:BE:EF:12:34
 ...
 FCT_END PASS 23 1 0
 ```
 
-Format: `TEST <name> <PASS|FAIL|SKIP> [details]`
+`FCT_END <verdict> <pass_count> <fail_count> <skip_count>`
+
+## Adding a New Test
+
+1. Create `src/shell_mytest.c` — register a shell command under `fct`
+2. Add it to `CMakeLists.txt` → `target_sources(app PRIVATE src/shell_mytest.c)`
+3. Add the call to `src/autotest.c` → `run_test("mytest", ...)`
+4. `make all` to build, flash, and verify
 
 ## Project Structure
 
 ```
-├── CMakeLists.txt       # Zephyr project definition
-├── Kconfig              # Custom Kconfig (Opus disable)
-├── Kconfig.sysbuild     # Sysbuild: ipc_radio + hci_ipc
-├── Makefile             # Build wrapper
-├── app.overlay          # DTS overlay (UART 230400)
-├── pm_static.yml        # Partition map
-├── prj.conf             # Main Kconfig
-├── sysbuild.conf        # MCUboot=n, WiFi scan-only
+omi-fct-firmware/           ← this repo (west manifest + app source)
+├── west.yml                # pulls NCS v2.9.0 + omi-cv1-bsp
+├── Makefile                # build / flash / test / monitor
+├── CMakeLists.txt          # Zephyr project
+├── prj.conf                # main Kconfig (BLE, WiFi, sensors, ...)
+├── Kconfig                 # custom options (Opus disable)
+├── Kconfig.sysbuild        # NET core: ipc_radio + hci_ipc
+├── sysbuild.conf           # MCUboot=n, WiFi scan-only
+├── app.overlay             # UART 230400 baud
+├── pm_static.yml           # partition map (no MCUboot)
 ├── sysbuild/
-│   ├── ipc_radio.conf   # NET core (BLE HCI)
-│   └── mcuboot.conf     # MCUboot overlay
-├── src/
-│   ├── main.c           # Shell init, BLE setup
-│   ├── autotest.c       # Full auto-test sequencer
-│   ├── shell_*.c        # Per-component test commands
-│   ├── slt.c            # Audio path tests
-│   └── shared_mic_slab.c
-└── west.yml             # Manifest (NCS v2.9.0 + BSP)
+│   ├── ipc_radio.conf      # NET core BLE HCI config
+│   └── mcuboot.conf        # MCUboot overlay
+└── src/
+    ├── main.c              # shell init, BLE setup
+    ├── autotest.c          # full auto-test sequencer
+    ├── shell_battery.c     # battery voltage + charge
+    ├── shell_ble.c         # BLE identity, scan, throughput
+    ├── shell_flash.c       # SPI NOR flash
+    ├── shell_imu.c         # LSM6DS3TR-C accelerometer
+    ├── shell_led.c         # RGB LED control
+    ├── shell_mic.c         # PDM microphone capture
+    ├── shell_motor.c       # vibration motor
+    ├── shell_rf_test.c     # BLE RF (PER, stability)
+    ├── shell_acoustic_test.c # mic SNR, tone
+    ├── shell_sd.c          # SD card
+    ├── shell_sys.c         # system info (FICR, device ID)
+    ├── slt.c               # audio path e2e tests
+    ├── shared_mic_slab.c   # DMA slab allocator
+    └── *.h                 # headers
+```
+
+After `west init + west update`, the workspace looks like:
+
+```
+omi-fct/                    ← workspace root
+├── .west/                  # west metadata
+├── app/                    ← this repo (you work here)
+├── modules/
+│   └── omi-cv1-bsp/       # board definition (auto-fetched)
+├── nrf/                    # NCS v2.9.0 (auto-fetched)
+├── zephyr/                 # Zephyr RTOS (auto-fetched)
+├── bootloader/             # MCUboot (auto-fetched)
+└── ...                     # other NCS modules
 ```
