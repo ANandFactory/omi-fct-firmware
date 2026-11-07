@@ -7,6 +7,17 @@
 #               make test        (runs autotest, prints PASS/FAIL)
 #               make all         (build + flash + test)
 
+# ─── Pinned versions ──────────────────────────────────────────────────
+# Change these when upgrading the toolchain. Doctor enforces them.
+
+NCS_VERSION     := v2.9.0
+SDK_VERSION     := 0.16.8
+JLINK_VERSION   := 8.80
+NRFJPROG_MIN    := 10.24
+CMAKE_MIN       := 3.20
+PYTHON_MIN      := 3.10
+WEST_MIN        := 1.0
+
 # ─── Config ───────────────────────────────────────────────────────────
 
 BOARD       := omi/nrf5340/cpuapp
@@ -16,8 +27,6 @@ NET_HEX     := $(BUILD_DIR)/merged_CPUNET.hex
 APP_ELF     := $(BUILD_DIR)/app/zephyr/zephyr.elf
 CMAKE_EXTRA := -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 UART_BAUD   := 230400
-NCS_VERSION := v2.9.0
-SDK_VERSION := 0.16.8
 LOG_DIR     := logs
 
 SERIAL      ?=
@@ -46,123 +55,170 @@ WARN        := $(YELLOW)!$(RESET)
 # ─── Doctor ───────────────────────────────────────────────────────────
 
 doctor:
-	@echo ""
-	@echo "$(BOLD)  Toolchain$(RESET)"
-	@echo "  ──────────────────────────────────────"
-	@if command -v west >/dev/null 2>&1; then \
-		echo "  $(OK) west: $$(west --version 2>/dev/null)"; \
+	@ERRORS=0; \
+	echo ""; \
+	echo "$(BOLD)  Toolchain$(RESET)"; \
+	echo "  ──────────────────────────────────────"; \
+	if command -v west >/dev/null 2>&1; then \
+		V=$$(west --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1); \
+		if printf '%s\n%s' "$(WEST_MIN)" "$$V" | sort -V | head -1 | grep -qx "$(WEST_MIN)"; then \
+			echo "  $(OK) west: $$V (>= $(WEST_MIN))"; \
+		else \
+			echo "  $(FAIL) west: $$V — need >= $(WEST_MIN), run: pip3 install --upgrade west"; ERRORS=$$((ERRORS+1)); \
+		fi; \
 	else \
-		echo "  $(FAIL) west: not found — pip3 install west"; \
-	fi
-	@if command -v cmake >/dev/null 2>&1; then \
-		echo "  $(OK) cmake: $$(cmake --version 2>/dev/null | head -1)"; \
+		echo "  $(FAIL) west: not found — pip3 install west"; ERRORS=$$((ERRORS+1)); \
+	fi; \
+	if command -v cmake >/dev/null 2>&1; then \
+		V=$$(cmake --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -1); \
+		if printf '%s\n%s' "$(CMAKE_MIN)" "$$V" | sort -V | head -1 | grep -qx "$(CMAKE_MIN)"; then \
+			echo "  $(OK) cmake: $$V (>= $(CMAKE_MIN))"; \
+		else \
+			echo "  $(FAIL) cmake: $$V — need >= $(CMAKE_MIN)"; ERRORS=$$((ERRORS+1)); \
+		fi; \
 	else \
-		echo "  $(FAIL) cmake: not found — brew install cmake"; \
-	fi
-	@if command -v ninja >/dev/null 2>&1; then \
+		echo "  $(FAIL) cmake: not found — brew install cmake"; ERRORS=$$((ERRORS+1)); \
+	fi; \
+	if command -v ninja >/dev/null 2>&1; then \
 		echo "  $(OK) ninja: $$(ninja --version 2>/dev/null)"; \
 	else \
-		echo "  $(FAIL) ninja: not found — brew install ninja"; \
-	fi
-	@if command -v dtc >/dev/null 2>&1; then \
-		echo "  $(OK) dtc: $$(dtc --version 2>/dev/null | head -1)"; \
+		echo "  $(FAIL) ninja: not found — brew install ninja"; ERRORS=$$((ERRORS+1)); \
+	fi; \
+	if command -v dtc >/dev/null 2>&1; then \
+		echo "  $(OK) dtc: $$(dtc --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"; \
 	else \
-		echo "  $(FAIL) dtc: not found — brew install dtc"; \
-	fi
-	@if command -v python3 >/dev/null 2>&1; then \
-		echo "  $(OK) python3: $$(python3 --version 2>/dev/null)"; \
+		echo "  $(FAIL) dtc: not found — brew install dtc"; ERRORS=$$((ERRORS+1)); \
+	fi; \
+	if command -v python3 >/dev/null 2>&1; then \
+		V=$$(python3 --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -1); \
+		if printf '%s\n%s' "$(PYTHON_MIN)" "$$V" | sort -V | head -1 | grep -qx "$(PYTHON_MIN)"; then \
+			echo "  $(OK) python3: $$V (>= $(PYTHON_MIN))"; \
+		else \
+			echo "  $(FAIL) python3: $$V — need >= $(PYTHON_MIN)"; ERRORS=$$((ERRORS+1)); \
+		fi; \
 	else \
-		echo "  $(FAIL) python3: not found"; \
-	fi
-	@echo ""
-	@echo "$(BOLD)  Zephyr SDK$(RESET)"
-	@echo "  ──────────────────────────────────────"
-	@if [ -d "$(HOME)/zephyr-sdk-$(SDK_VERSION)" ]; then \
+		echo "  $(FAIL) python3: not found"; ERRORS=$$((ERRORS+1)); \
+	fi; \
+	echo ""; \
+	echo "$(BOLD)  Zephyr SDK (pinned: $(SDK_VERSION))$(RESET)"; \
+	echo "  ──────────────────────────────────────"; \
+	if [ -d "$(HOME)/zephyr-sdk-$(SDK_VERSION)" ]; then \
 		echo "  $(OK) SDK $(SDK_VERSION): $(HOME)/zephyr-sdk-$(SDK_VERSION)"; \
 		if [ -x "$(HOME)/zephyr-sdk-$(SDK_VERSION)/arm-zephyr-eabi/bin/arm-zephyr-eabi-gcc" ]; then \
 			echo "  $(OK) arm-zephyr-eabi-gcc: $$($(HOME)/zephyr-sdk-$(SDK_VERSION)/arm-zephyr-eabi/bin/arm-zephyr-eabi-gcc --version 2>/dev/null | head -1)"; \
 		else \
-			echo "  $(FAIL) arm-zephyr-eabi-gcc: not found in SDK — re-run setup.sh"; \
+			echo "  $(FAIL) arm-zephyr-eabi-gcc: missing — re-run ~/zephyr-sdk-$(SDK_VERSION)/setup.sh"; ERRORS=$$((ERRORS+1)); \
 		fi; \
 	else \
 		echo "  $(FAIL) SDK $(SDK_VERSION): not found at ~/zephyr-sdk-$(SDK_VERSION)/"; \
 		echo "       Download: https://github.com/zephyrproject-rtos/sdk-ng/releases/tag/v$(SDK_VERSION)"; \
-	fi
-	@echo ""
-	@echo "$(BOLD)  NCS Workspace$(RESET)"
-	@echo "  ──────────────────────────────────────"
-	@if [ -f "../.west/config" ]; then \
+		ERRORS=$$((ERRORS+1)); \
+	fi; \
+	echo ""; \
+	echo "$(BOLD)  NCS (pinned: $(NCS_VERSION))$(RESET)"; \
+	echo "  ──────────────────────────────────────"; \
+	if [ -f "../.west/config" ]; then \
 		echo "  $(OK) west workspace: $$(cd .. && pwd)"; \
 	else \
-		echo "  $(FAIL) west workspace: not found — run west init + west update first"; \
-	fi
-	@if [ -d "../zephyr" ]; then \
-		echo "  $(OK) zephyr: present"; \
+		echo "  $(FAIL) west workspace: not initialized"; \
+		echo "       Run: mkdir omi-fct && cd omi-fct && west init -m <repo> && west update"; \
+		ERRORS=$$((ERRORS+1)); \
+	fi; \
+	if [ -d "../zephyr" ]; then \
+		NCS_TAG=$$(cd ../nrf 2>/dev/null && git describe --tags --exact-match 2>/dev/null || echo "unknown"); \
+		if echo "$$NCS_TAG" | grep -q "$(NCS_VERSION)"; then \
+			echo "  $(OK) nrf (NCS): $$NCS_TAG"; \
+		elif [ "$$NCS_TAG" = "unknown" ]; then \
+			echo "  $(WARN) nrf (NCS): version unknown — expected $(NCS_VERSION)"; \
+		else \
+			echo "  $(FAIL) nrf (NCS): $$NCS_TAG — expected $(NCS_VERSION)"; ERRORS=$$((ERRORS+1)); \
+		fi; \
 	else \
-		echo "  $(FAIL) zephyr: not fetched — run make setup"; \
-	fi
-	@if [ -d "../nrf" ]; then \
-		echo "  $(OK) nrf (NCS): present"; \
-	else \
-		echo "  $(FAIL) nrf (NCS): not fetched — run make setup"; \
-	fi
-	@if [ -d "../modules/omi-cv1-bsp/boards/omi" ]; then \
+		echo "  $(FAIL) zephyr + nrf: not fetched — run make setup"; ERRORS=$$((ERRORS+1)); \
+	fi; \
+	if [ -d "../modules/omi-cv1-bsp/boards/omi" ]; then \
 		echo "  $(OK) omi-cv1-bsp: present"; \
 	else \
-		echo "  $(FAIL) omi-cv1-bsp: not fetched — run make setup"; \
-	fi
-	@echo ""
-	@echo "$(BOLD)  Flash Tools$(RESET)"
-	@echo "  ──────────────────────────────────────"
-	@if command -v nrfjprog >/dev/null 2>&1; then \
-		echo "  $(OK) nrfjprog: $$(nrfjprog --version 2>/dev/null | head -1)"; \
+		echo "  $(FAIL) omi-cv1-bsp: not fetched — run make setup"; ERRORS=$$((ERRORS+1)); \
+	fi; \
+	echo ""; \
+	echo "$(BOLD)  J-Link + Flash (pinned: J-Link V$(JLINK_VERSION))$(RESET)"; \
+	echo "  ──────────────────────────────────────"; \
+	if command -v nrfjprog >/dev/null 2>&1; then \
+		NRF_V=$$(nrfjprog --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+' | head -1); \
+		if printf '%s\n%s' "$(NRFJPROG_MIN)" "$$NRF_V" | sort -V | head -1 | grep -qx "$(NRFJPROG_MIN)"; then \
+			echo "  $(OK) nrfjprog: $$NRF_V (>= $(NRFJPROG_MIN))"; \
+		else \
+			echo "  $(FAIL) nrfjprog: $$NRF_V — need >= $(NRFJPROG_MIN)"; ERRORS=$$((ERRORS+1)); \
+		fi; \
 	else \
-		echo "  $(FAIL) nrfjprog: not found — install nRF Command Line Tools"; \
-	fi
-	@if command -v picocom >/dev/null 2>&1; then \
+		echo "  $(FAIL) nrfjprog: not found — install nRF Command Line Tools"; ERRORS=$$((ERRORS+1)); \
+	fi; \
+	if command -v JLinkExe >/dev/null 2>&1; then \
+		JL_V=$$(JLinkExe --version 2>/dev/null | grep -oE 'V[0-9]+\.[0-9]+' | head -1 | tr -d 'V'); \
+		if [ -n "$$JL_V" ]; then \
+			if printf '%s\n%s' "$(JLINK_VERSION)" "$$JL_V" | sort -V | head -1 | grep -qx "$(JLINK_VERSION)"; then \
+				echo "  $(OK) J-Link software: V$$JL_V (>= $(JLINK_VERSION))"; \
+			else \
+				echo "  $(FAIL) J-Link software: V$$JL_V — need >= V$(JLINK_VERSION)"; ERRORS=$$((ERRORS+1)); \
+			fi; \
+		else \
+			echo "  $(WARN) J-Link software: version unknown"; \
+		fi; \
+	else \
+		echo "  $(FAIL) JLinkExe: not found — install SEGGER J-Link Software"; ERRORS=$$((ERRORS+1)); \
+	fi; \
+	if command -v picocom >/dev/null 2>&1; then \
 		echo "  $(OK) picocom: installed"; \
 	else \
 		echo "  $(WARN) picocom: not found — brew install picocom (needed for monitor/test)"; \
-	fi
-	@echo ""
-	@echo "$(BOLD)  Hardware$(RESET)"
-	@echo "  ──────────────────────────────────────"
-	@if command -v nrfjprog >/dev/null 2>&1; then \
+	fi; \
+	echo ""; \
+	echo "$(BOLD)  Hardware$(RESET)"; \
+	echo "  ──────────────────────────────────────"; \
+	if command -v nrfjprog >/dev/null 2>&1; then \
 		PROBES=$$(nrfjprog --ids 2>/dev/null | grep -c .); \
 		if [ "$$PROBES" -gt 0 ]; then \
-			echo "  $(OK) J-Link: $$PROBES probe(s) connected"; \
+			echo "  $(OK) J-Link probe: $$PROBES connected"; \
 			nrfjprog --ids 2>/dev/null | while read id; do echo "       serial: $$id"; done; \
 		else \
-			echo "  $(WARN) J-Link: no probes detected"; \
+			echo "  $(WARN) J-Link probe: none detected (connect USB)"; \
 		fi; \
 		VTREF=$$(nrfjprog --readregs 2>/dev/null | grep VTref | awk '{print $$NF}' 2>/dev/null); \
 		if [ -n "$$VTREF" ] && [ "$$VTREF" != "0.000V" ]; then \
 			echo "  $(OK) Target power: $$VTREF"; \
 		elif [ -n "$$VTREF" ]; then \
-			echo "  $(FAIL) Target power: $$VTREF — board not powered (check battery/USB)"; \
+			echo "  $(FAIL) Target power: $$VTREF — board not powered (battery/USB?)"; ERRORS=$$((ERRORS+1)); \
 		fi; \
 	else \
-		echo "  $(WARN) J-Link: nrfjprog not installed, skipping"; \
-	fi
-	@if [ -n "$(UART_DEV)" ]; then \
+		echo "  $(WARN) (skipped — nrfjprog not installed)"; \
+	fi; \
+	if [ -n "$(UART_DEV)" ]; then \
 		echo "  $(OK) UART: $(UART_DEV)"; \
 	else \
-		echo "  $(WARN) UART: no device found (connect J-Link or set UART_DEV=)"; \
-	fi
-	@echo ""
-	@echo "$(BOLD)  Build$(RESET)"
-	@echo "  ──────────────────────────────────────"
-	@if [ -f "$(APP_HEX)" ]; then \
+		echo "  $(WARN) UART: not found (connect J-Link or set UART_DEV=)"; \
+	fi; \
+	echo ""; \
+	echo "$(BOLD)  Build$(RESET)"; \
+	echo "  ──────────────────────────────────────"; \
+	if [ -f "$(APP_HEX)" ]; then \
 		echo "  $(OK) APP hex: $(APP_HEX) ($$(du -h $(APP_HEX) | cut -f1))"; \
 	else \
 		echo "  $(WARN) APP hex: not built — run make build"; \
-	fi
-	@if [ -f "$(NET_HEX)" ]; then \
+	fi; \
+	if [ -f "$(NET_HEX)" ]; then \
 		echo "  $(OK) NET hex: $(NET_HEX) ($$(du -h $(NET_HEX) | cut -f1))"; \
 	else \
 		echo "  $(WARN) NET hex: not built — run make build"; \
-	fi
-	@echo ""
+	fi; \
+	echo ""; \
+	echo "  ──────────────────────────────────────"; \
+	if [ "$$ERRORS" -eq 0 ]; then \
+		echo "  $(GREEN)$(BOLD)All checks passed$(RESET)"; \
+	else \
+		echo "  $(RED)$(BOLD)$$ERRORS error(s) — fix above issues before building$(RESET)"; \
+	fi; \
+	echo ""
 
 # ─── Setup (one-time) ────────────────────────────────────────────────
 
