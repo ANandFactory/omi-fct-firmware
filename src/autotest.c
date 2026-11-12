@@ -29,6 +29,7 @@
 #if defined(CONFIG_WIFI)
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/wifi_mgmt.h>
+#include <zephyr/net/ethernet_mgmt.h>
 #endif
 
 /* ---------- device handles ---------- */
@@ -1288,14 +1289,65 @@ static void wifi_scan_handler(struct net_mgmt_event_callback *cb,
     }
 }
 
+static int wifi_set_local_mac(struct net_if *iface, char *detail, size_t len)
+{
+    struct ethernet_req_params params = {0};
+    uint32_t did0 = NRF_FICR_S->INFO.DEVICEID[0];
+    uint32_t did1 = NRF_FICR_S->INFO.DEVICEID[1];
+    uint8_t *m = params.mac_address.addr;
+
+    m[0] = (uint8_t)(did0 >> 8);
+    m[1] = (uint8_t)did0;
+    m[2] = (uint8_t)(did1 >> 24);
+    m[3] = (uint8_t)(did1 >> 16);
+    m[4] = (uint8_t)(did1 >> 8);
+    m[5] = (uint8_t)did1;
+    m[0] = (uint8_t)((m[0] & 0xFC) | 0x02);
+
+    int err = net_mgmt(NET_REQUEST_ETHERNET_SET_MAC_ADDRESS, iface,
+                       &params, sizeof(params));
+    if (err) {
+        snprintf(detail, len, "set_mac=%d %02x:%02x:%02x:%02x:%02x:%02x",
+                 err, m[0], m[1], m[2], m[3], m[4], m[5]);
+        return err;
+    }
+    return 0;
+}
+
+static int wifi_iface_bring_up(struct net_if *iface, char *detail, size_t len)
+{
+    int err;
+
+    if (net_if_is_admin_up(iface)) {
+        err = net_if_down(iface);
+        if (err && err != -EALREADY) {
+            snprintf(detail, len, "net_if_down=%d", err);
+            return err;
+        }
+    }
+
+    err = wifi_set_local_mac(iface, detail, len);
+    if (err) {
+        return err;
+    }
+
+    err = net_if_up(iface);
+    if (err) {
+        snprintf(detail, len, "net_if_up=%d", err);
+        return err;
+    }
+
+    net_if_dormant_off(iface);
+    return 0;
+}
+
 int autotest_nrf7002(const struct shell *sh)
 {
     uint32_t t0 = k_uptime_get_32();
     char detail[120];
 
-    /* The nRF7002 driver manages BUCKEN/IOVDD/QSPI init internally.
-     * Check for a registered WiFi interface — this proves the QSPI
-     * transport and nRF7002 firmware loaded successfully. */
+    /* A registered net_if means the driver bound. Firmware load happens
+     * later, inside nrf_wifi_if_start_zep(). */
     struct net_if *iface = net_if_get_first_wifi();
     if (!iface) {
         autotest_result(sh, "wifi_iface", TEST_FAIL,
@@ -1314,9 +1366,8 @@ int autotest_nrf7002(const struct shell *sh)
 
     uint32_t t1 = k_uptime_get_32();
 
-    int up_err = net_if_up(iface);
-    if (up_err && up_err != -EALREADY) {
-        snprintf(detail, sizeof(detail), "net_if_up=%d", up_err);
+    int up_err = wifi_iface_bring_up(iface, detail, sizeof(detail));
+    if (up_err) {
         autotest_result(sh, "wifi_scan", TEST_FAIL,
                         up_err, 0, 0, "err",
                         k_uptime_get_32() - t1, detail);
