@@ -36,7 +36,7 @@
 #define BOM_MIC_MIN_RMS    20   /* silence self-noise floor — catches dead/disconnected mic */
 #define BOM_MIC_MAX_RMS 20000   /* clipping threshold */
 #define BOM_MIC_STABILITY_PCT  50  /* max % RMS difference between two consecutive captures */
-#define BOM_MIC_HUM_RATIO_MAX 30   /* max % of signal power at 50/60 Hz (power line hum) */
+#define BOM_MIC_HUM_RATIO_MAX 50   /* max % at 50/60 Hz — bench noise 30-45%, dead mic 0% or >80% */
 #define BOM_MIC_TONE_SNR_MIN  15   /* min dB SNR for reference tone test — needs calibration */
 
 /* SPI NOR Flash performance — OTA upload speed ~10 KB/s over SMP.
