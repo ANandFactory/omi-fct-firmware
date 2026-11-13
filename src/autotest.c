@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <zephyr/audio/dmic.h>
+#include <zephyr/drivers/spi.h>
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/hci.h>
 #include <zephyr/bluetooth/hci_types.h>
@@ -36,11 +37,15 @@
 
 static const struct device *const flash_dev =
     DEVICE_DT_GET(DT_NODELABEL(spi_flash));
-static const struct gpio_dt_spec flash_mosi =
-    GPIO_DT_SPEC_GET_OR(DT_NODELABEL(flash_mosi_pin), gpios, {0});
 
 static const struct gpio_dt_spec sd_en =
     GPIO_DT_SPEC_GET_OR(DT_NODELABEL(sdcard_en_pin), gpios, {0});
+static const struct gpio_dt_spec sd_cs =
+    SPI_CS_GPIOS_DT_SPEC_GET(DT_NODELABEL(sdhc0));
+static const struct gpio_dt_spec flash_cs =
+    SPI_CS_GPIOS_DT_SPEC_GET(DT_NODELABEL(spi_flash));
+static const struct device *const spi_bus =
+    DEVICE_DT_GET(DT_BUS(DT_NODELABEL(spi_flash)));
 
 static const struct device *const imu_dev =
     DEVICE_DT_GET(DT_NODELABEL(lsm6ds3tr_c));
@@ -143,7 +148,68 @@ void autotest_result(const struct shell *sh, const char *test_id,
                 test_id, tag, measured, lo, hi, units, dur_ms, detail);
 }
 
-/* ---------- 1. SPI NOR Flash ---------- */
+/* ---------- SPI3 bus isolation helpers ---------- */
+
+static bool flash_jedec_is_bom(const uint8_t id[3])
+{
+    return id[0] == BOM_FLASH_JEDEC_0 &&
+           id[1] == BOM_FLASH_JEDEC_1 &&
+           id[2] == BOM_FLASH_JEDEC_2;
+}
+
+static int spi_bus_xfer(const uint8_t *tx, uint8_t *rx, size_t len)
+{
+    const struct spi_config cfg = {
+        .frequency = 400000,
+        .operation = SPI_OP_MODE_MASTER | SPI_TRANSFER_MSB | SPI_WORD_SET(8),
+        .slave = 0,
+    };
+    struct spi_buf txb = { .buf = (void *)tx, .len = len };
+    struct spi_buf rxb = { .buf = rx, .len = len };
+    const struct spi_buf_set txs = { .buffers = &txb, .count = 1 };
+    const struct spi_buf_set rxs = { .buffers = &rxb, .count = 1 };
+
+    return spi_transceive(spi_bus, &cfg, tx ? &txs : NULL, rx ? &rxs : NULL);
+}
+
+/* Enter SD card SPI mode and deselect CS. A powered SD card in SD mode
+ * treats flash SPI clocks as commands and corrupts the bus. A powered
+ * card in SPI mode with CS deasserted ignores all traffic. */
+static void sd_enter_spi_deselected(void)
+{
+    uint8_t ff[10];
+    uint8_t rx[10];
+    uint8_t cmd[6] = { 0x40, 0x00, 0x00, 0x00, 0x00, 0x95 };
+    uint8_t one = 0xFF;
+    uint8_t rb = 0xFF;
+
+    memset(ff, 0xFF, sizeof(ff));
+    gpio_pin_configure_dt(&sd_en, GPIO_OUTPUT);
+    gpio_pin_set_dt(&sd_en, 1);
+    k_msleep(5);
+
+    if (!device_is_ready(spi_bus) || !gpio_is_ready_dt(&sd_cs) ||
+        !gpio_is_ready_dt(&flash_cs)) {
+        return;
+    }
+
+    gpio_pin_configure_dt(&flash_cs, GPIO_OUTPUT_INACTIVE);
+    gpio_pin_configure_dt(&sd_cs, GPIO_OUTPUT_INACTIVE);
+    (void)spi_bus_xfer(ff, rx, sizeof(ff));
+
+    gpio_pin_set_dt(&sd_cs, 1);
+    (void)spi_bus_xfer(cmd, rx, sizeof(cmd));
+    for (int i = 0; i < 16; i++) {
+        (void)spi_bus_xfer(&one, &rb, 1);
+        if ((rb & 0x80) == 0) {
+            break;
+        }
+    }
+    gpio_pin_set_dt(&sd_cs, 0);
+    (void)spi_bus_xfer(ff, rx, 2);
+}
+
+/* ========== 1. SPI NOR Flash — BOM: JEDEC ID → HW: write/read speed ========== */
 
 int autotest_flash(const struct shell *sh)
 {
@@ -151,10 +217,9 @@ int autotest_flash(const struct shell *sh)
     uint8_t id[3];
     uint32_t t0 = k_uptime_get_32();
 
-    /* Power off SD card to prevent SPI3 bus contention during flash tests */
-    gpio_pin_configure_dt(&sd_en, GPIO_OUTPUT);
-    gpio_pin_set_dt(&sd_en, 0);
-    k_msleep(10);
+    /* Keep SD card powered but enter SPI mode with CS deselected.
+     * An unpowered card clamps SCK/MISO through ESD diodes. */
+    sd_enter_spi_deselected();
 
     if (!device_is_ready(flash_dev)) {
         autotest_result(sh, "flash_id", TEST_FAIL, 0,
@@ -162,9 +227,6 @@ int autotest_flash(const struct shell *sh)
                         "flash device not ready");
         return -ENODEV;
     }
-
-    gpio_pin_configure_dt(&flash_mosi, GPIO_OUTPUT);
-    gpio_pin_set_dt(&flash_mosi, 1);
 
     ret = pm_device_action_run(flash_dev, PM_DEVICE_ACTION_RESUME);
     if (ret < 0 && ret != -EALREADY) {
@@ -175,7 +237,7 @@ int autotest_flash(const struct shell *sh)
     }
 
     ret = flash_read_jedec_id(flash_dev, id);
-    if (ret < 0) {
+    if (ret < 0 || !flash_jedec_is_bom(id)) {
         autotest_result(sh, "flash_id", TEST_FAIL, 0,
                         0, 0, "jedec", k_uptime_get_32() - t0,
                         "jedec read failed");
@@ -1373,8 +1435,6 @@ int autotest_nrf7002(const struct shell *sh)
                         k_uptime_get_32() - t1, detail);
         return up_err;
     }
-
-    k_msleep(2000);
 
     wifi_scan_ap_count = 0;
     wifi_scan_best_rssi = -128;
