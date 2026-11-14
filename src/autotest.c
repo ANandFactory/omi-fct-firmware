@@ -274,15 +274,19 @@ int autotest_flash(const struct shell *sh)
             flash_read(flash_dev, test_addr, rd, sizeof(rd));
             flash_erase(flash_dev, test_addr, info.size);
 
+            uint32_t rw_ms = k_uptime_get_32() - t1;
             int ok = (memcmp(wr, rd, sizeof(wr)) == 0);
+            char rw_detail[80];
+            snprintf(rw_detail, sizeof(rw_detail),
+                     "erase+write+read+erase 4B in %u ms", rw_ms);
             autotest_result(sh, "flash_rw",
                             ok ? TEST_PASS : TEST_FAIL,
-                            ok, 1, 1, "bool",
-                            k_uptime_get_32() - t1,
-                            ok ? "write/readback verified" : "readback mismatch");
+                            (int32_t)rw_ms, 0, 500, "ms",
+                            rw_ms,
+                            ok ? rw_detail : "readback mismatch");
         } else {
             autotest_result(sh, "flash_rw", TEST_FAIL,
-                            0, 1, 1, "bool",
+                            0, 0, 500, "ms",
                             k_uptime_get_32() - t1,
                             "could not get page info");
         }
@@ -489,16 +493,20 @@ int autotest_sd(const struct shell *sh)
         if (ret == 0) {
             memset(rd_buf, 0, sizeof(rd_buf));
             ret = disk_access_read(SD_DISK_NAME, rd_buf, test_sector, 1);
+            uint32_t rw_ms = k_uptime_get_32() - t1;
             int ok = (ret == 0 && memcmp(wr_buf, rd_buf, 512) == 0);
+            char rw_detail[80];
+            snprintf(rw_detail, sizeof(rw_detail),
+                     "write+read 512B sector in %u ms", rw_ms);
             autotest_result(sh, "sd_rw",
                             ok ? TEST_PASS : TEST_FAIL,
-                            ok, 1, 1, "bool",
-                            k_uptime_get_32() - t1,
-                            ok ? "sector write/readback verified"
+                            (int32_t)rw_ms, 0, 500, "ms",
+                            rw_ms,
+                            ok ? rw_detail
                                : (ret ? "read failed" : "readback mismatch"));
         } else {
             autotest_result(sh, "sd_rw", TEST_FAIL,
-                            0, 1, 1, "bool",
+                            0, 0, 500, "ms",
                             k_uptime_get_32() - t1,
                             "write failed");
         }
@@ -1106,10 +1114,14 @@ int autotest_ble(const struct shell *sh)
                         k_uptime_get_32() - t0, detail);
         return err;
     }
-    autotest_result(sh, "ble_stack", TEST_PASS,
-                    1, 1, 1, "bool",
-                    k_uptime_get_32() - t0,
-                    "HCI transport + controller verified");
+    {
+        uint32_t hci_ms = k_uptime_get_32() - t0;
+        snprintf(detail, sizeof(detail),
+                 "HCI transport + controller init in %u ms", hci_ms);
+        autotest_result(sh, "ble_stack", TEST_PASS,
+                        (int32_t)hci_ms, 0, 5000, "ms",
+                        hci_ms, detail);
+    }
 
 #if defined(CONFIG_SETTINGS)
     settings_load();
@@ -1166,11 +1178,13 @@ int autotest_ble(const struct shell *sh)
     }
 
     if (adv_err == 0 || adv_err == -EALREADY) {
-        snprintf(detail, sizeof(detail), "advertising as \"%s\"",
-                 CONFIG_BT_DEVICE_NAME);
+        uint32_t adv_ms = k_uptime_get_32() - t_adv;
+        snprintf(detail, sizeof(detail),
+                 "advertising as \"%s\" started in %u ms",
+                 CONFIG_BT_DEVICE_NAME, adv_ms);
         autotest_result(sh, "ble_adv", TEST_PASS,
-                        1, 1, 1, "bool",
-                        k_uptime_get_32() - t_adv, detail);
+                        (int32_t)adv_ms, 0, 5000, "ms",
+                        adv_ms, detail);
     } else {
         snprintf(detail, sizeof(detail),
                  "bt_le_adv_start failed (%d) after 5 retries", adv_err);
@@ -1232,16 +1246,19 @@ int autotest_ble(const struct shell *sh)
                         k_uptime_get_32() - t1, detail);
     }
 
-    /* RF switch test — antenna path control GPIO P1.3 */
+    /* RF switch test — antenna path control GPIO P1.3, readback verify */
     uint32_t t_rfsw = k_uptime_get_32();
     if (device_is_ready(rfsw_en.port)) {
-        autotest_result(sh, "rfsw", TEST_PASS,
-                        1, 1, 1, "bool",
-                        k_uptime_get_32() - t_rfsw,
-                        "RF switch P1.3 active (set high)");
+        int rfsw_val = gpio_pin_get_dt(&rfsw_en);
+        snprintf(detail, sizeof(detail),
+                 "RF switch P1.3 readback=%d (expected 1)", rfsw_val);
+        autotest_result(sh, "rfsw",
+                        (rfsw_val == 1) ? TEST_PASS : TEST_FAIL,
+                        rfsw_val, 1, 1, "gpio",
+                        k_uptime_get_32() - t_rfsw, detail);
     } else {
         autotest_result(sh, "rfsw", TEST_FAIL,
-                        0, 1, 1, "bool",
+                        -1, 1, 1, "gpio",
                         k_uptime_get_32() - t_rfsw,
                         "RF switch GPIO not ready");
     }
@@ -1386,17 +1403,20 @@ static int wifi_iface_bring_up(struct net_if *iface, char *detail, size_t len)
             snprintf(detail, len, "net_if_down=%d", err);
             return err;
         }
-    }
-
-    err = wifi_set_local_mac(iface, detail, len);
-    if (err) {
-        return err;
+        k_msleep(500);
     }
 
     err = net_if_up(iface);
     if (err) {
         snprintf(detail, len, "net_if_up=%d", err);
         return err;
+    }
+
+    k_msleep(2000);
+
+    err = wifi_set_local_mac(iface, detail, len);
+    if (err) {
+        snprintf(detail, len, "set_mac_after_up=%d", err);
     }
 
     net_if_dormant_off(iface);
@@ -1412,19 +1432,26 @@ int autotest_nrf7002(const struct shell *sh)
      * later, inside nrf_wifi_if_start_zep(). */
     struct net_if *iface = net_if_get_first_wifi();
     if (!iface) {
+        uint32_t iface_ms = k_uptime_get_32() - t0;
+        snprintf(detail, sizeof(detail),
+                 "no WiFi interface after %u ms — nRF7002 QSPI init failed",
+                 iface_ms);
         autotest_result(sh, "wifi_iface", TEST_FAIL,
-                        0, 1, 1, "bool",
-                        k_uptime_get_32() - t0,
-                        "no WiFi interface — nRF7002 QSPI init failed");
+                        (int32_t)iface_ms, 0, 5000, "ms",
+                        iface_ms, detail);
         autotest_result(sh, "wifi_scan", TEST_FAIL,
                         0, 1, 999, "APs", 0,
                         "skipped — no WiFi interface");
         return -ENODEV;
     }
-    autotest_result(sh, "wifi_iface", TEST_PASS,
-                    1, 1, 1, "bool",
-                    k_uptime_get_32() - t0,
-                    "nRF7002 QSPI + driver OK");
+    {
+        uint32_t iface_ms = k_uptime_get_32() - t0;
+        snprintf(detail, sizeof(detail),
+                 "nRF7002 QSPI + driver init in %u ms", iface_ms);
+        autotest_result(sh, "wifi_iface", TEST_PASS,
+                        (int32_t)iface_ms, 0, 5000, "ms",
+                        iface_ms, detail);
+    }
 
     uint32_t t1 = k_uptime_get_32();
 
@@ -1506,7 +1533,7 @@ int autotest_nrf7002(const struct shell *sh)
 
     if (!device_is_ready(nrf70_iovdd.port)) {
         autotest_result(sh, "nrf7002_power", TEST_FAIL,
-                        0, 1, 1, "bool",
+                        0, 0, 5000, "ms",
                         k_uptime_get_32() - t0,
                         "GPIO0 port not ready");
         return -ENODEV;
@@ -1523,12 +1550,13 @@ int autotest_nrf7002(const struct shell *sh)
     k_msleep(10);
     int irq_after = gpio_pin_get_dt(&nrf70_host_irq);
 
+    uint32_t pwr_ms = k_uptime_get_32() - t0;
     snprintf(detail, sizeof(detail),
-             "iovdd=P0.31 bucken=P0.12 host_irq=%d->%d",
-             irq_before, irq_after);
+             "power-up %u ms, iovdd=P0.31 bucken=P0.12 host_irq=%d->%d",
+             pwr_ms, irq_before, irq_after);
     autotest_result(sh, "nrf7002_power", TEST_PASS,
-                    1, 1, 1, "bool",
-                    k_uptime_get_32() - t0, detail);
+                    (int32_t)pwr_ms, 0, 5000, "ms",
+                    pwr_ms, detail);
 
     gpio_pin_set_dt(&nrf70_bucken, 0);
     gpio_pin_set_dt(&nrf70_iovdd, 0);
@@ -1545,25 +1573,31 @@ int autotest_led(const struct shell *sh)
     uint32_t t0 = k_uptime_get_32();
     char buf[64];
 
+    int led_ok = 0;
     for (int i = 0; i < 3; i++) {
         int ret = gpio_pin_configure_dt(&led_pins[i], GPIO_OUTPUT);
         if (ret < 0) {
             snprintf(buf, sizeof(buf), "%s configure failed (%d)",
                      names[i], ret);
             autotest_result(sh, "led_rgb", TEST_FAIL,
-                            0, 1, 1, "bool",
+                            led_ok, 3, 3, "channels",
                             k_uptime_get_32() - t0, buf);
             return ret;
         }
         gpio_pin_set_dt(&led_pins[i], 1);
         k_msleep(200);
         gpio_pin_set_dt(&led_pins[i], 0);
+        led_ok++;
     }
 
-    autotest_result(sh, "led_rgb", TEST_PASS,
-                    1, 1, 1, "bool",
-                    k_uptime_get_32() - t0,
-                    "R/G/B toggled 200ms each");
+    {
+        uint32_t led_ms = k_uptime_get_32() - t0;
+        snprintf(buf, sizeof(buf),
+                 "R/G/B toggled 200ms each, total %u ms", led_ms);
+        autotest_result(sh, "led_rgb", TEST_PASS,
+                        led_ok, 3, 3, "channels",
+                        led_ms, buf);
+    }
     return 0;
 }
 
@@ -1705,12 +1739,15 @@ int autotest_button(const struct shell *sh)
     uint32_t dur = k_uptime_get_32() - t0;
 
     if (pressed) {
+        char btn_detail[64];
+        snprintf(btn_detail, sizeof(btn_detail),
+                 "press detected in %u ms", dur);
         autotest_result(sh, "button", TEST_PASS,
-                        1, 1, 1, "bool",
-                        dur, "press detected");
+                        (int32_t)dur, 0, BUTTON_TIMEOUT_MS, "ms",
+                        dur, btn_detail);
     } else {
         autotest_result(sh, "button", TEST_SKIP,
-                        0, 1, 1, "bool",
+                        (int32_t)dur, 0, BUTTON_TIMEOUT_MS, "ms",
                         dur, "no press within 3s (operator skip)");
     }
 
